@@ -60,7 +60,7 @@ function createServer(options = {}) {
 }
 
 if (require.main === module) {
-  const PORT = Number(process.env.PORT) || 3000;
+  const PORT = Number(process.env.PORT) || 3918;
   const instance = createServer();
   instance.server.listen(PORT, () => {
     console.log(`[Texas Hold'em Server] Listening on http://localhost:${PORT}`);
