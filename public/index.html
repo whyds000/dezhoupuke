@@ -118,7 +118,7 @@
         </label>
         <label>
           初始筹码 (500~100,000)
-          <input type="number" name="startingChips" min="500" max="100000" step="100" required />
+          <input type="number" name="startingChips" min="500" max="100000" step="1" required />
         </label>
         <label>
           单步思考时间
@@ -182,7 +182,7 @@
           <form id="form-system-loan" class="inline-form">
             <label>
               借款金额（正整数）
-              <input type="number" id="sys-loan-amount" min="1" step="100" value="1000" required />
+              <input type="number" id="sys-loan-amount" min="1" step="1" value="1000" required />
             </label>
             <div class="preview-line">
               预计应还总额：<strong id="sys-loan-preview">1100</strong> 筹码
@@ -201,11 +201,11 @@
             </label>
             <label>
               借款金额（正整数）
-              <input type="number" id="p2p-loan-amount" min="1" step="50" value="500" required />
+              <input type="number" id="p2p-loan-amount" min="1" step="1" value="500" required />
             </label>
             <label>
               约定利率（0% ~ 10%）
-              <input type="number" id="p2p-loan-rate" min="0" max="10" step="0.5" value="0" required />
+              <input type="number" id="p2p-loan-rate" min="0" max="10" step="0.1" value="0" required />
             </label>
             <div class="preview-line">
               预计应还总额：<strong id="p2p-loan-preview">500</strong> 筹码
