@@ -1,0 +1,14 @@
+{
+  "name": "minimal-texas-holdem",
+  "version": "1.0.0",
+  "description": "Minimalist multiplayer Texas Hold'em tournament web game server",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "ws": "^8.18.0"
+  }
+}

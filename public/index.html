@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>德州扑克 · 极简锦标赛</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <!-- 首次访问 / 未注册入口弹窗 -->
+  <div id="entry-overlay" class="overlay hidden">
+    <div class="entry-card">
+      <h1 class="entry-title">德州扑克（锦标赛）</h1>
+      <p class="entry-subtitle">单桌直连 · 指纹自动重连 · 纯多人联机</p>
+      <form id="entry-form">
+        <input
+          id="entry-nickname"
+          type="text"
+          maxlength="20"
+          placeholder="请输入昵称（1~20字）"
+          autocomplete="off"
+          required
+        />
+        <button type="submit" class="btn btn-primary btn-full">入座</button>
+      </form>
+      <div id="entry-error" class="form-error hidden"></div>
+    </div>
+  </div>
+
+  <!-- 主应用容器 -->
+  <div id="app" class="app">
+    <!-- 1. 顶部状态栏 -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <span id="conn-dot" class="conn-dot offline" title="连接状态"></span>
+        <span id="phase-badge" class="badge badge-neutral">连接中</span>
+        <span id="blind-info" class="status-text">Lv.1 | 10 / 20</span>
+        <span id="blind-countdown" class="status-muted"></span>
+        <span id="hand-counter" class="status-muted">第 0 手</span>
+      </div>
+      <div class="topbar-right">
+        <button id="btn-stats" class="btn btn-ghost">战绩榜单</button>
+        <button id="btn-loan" class="btn btn-ghost btn-with-dot">
+          借贷中心
+          <span id="loan-dot" class="red-dot hidden"></span>
+        </button>
+        <button id="btn-nickname" class="btn btn-ghost hidden">改名</button>
+        <button id="btn-settings" class="btn btn-ghost hidden">牌桌设置</button>
+        <button id="btn-start" class="btn btn-primary hidden">开始比赛</button>
+        <button id="btn-leave" class="btn btn-ghost hidden">离桌</button>
+      </div>
+    </header>
+
+    <!-- P2P 借款审批提示条（有待审批请求时显示） -->
+    <div id="incoming-loans-bar" class="incoming-bar hidden"></div>
+
+    <!-- 全局错误/提示 Toast -->
+    <div id="toast" class="toast hidden"></div>
+
+    <!-- 主体区：座位网格 + 中央公共区 -->
+    <main class="table-main">
+      <!-- 2. 玩家座位区 -->
+      <section class="seats-section">
+        <div id="seats-grid" class="seats-grid"></div>
+        <div id="spectators-bar" class="spectators-bar hidden"></div>
+      </section>
+
+      <!-- 3. 中央公共区 -->
+      <section class="board-section">
+        <div class="pot-row">
+          <div id="total-pot" class="pot-total">底池：0</div>
+          <div id="side-pots" class="side-pots"></div>
+        </div>
+
+        <div id="community-cards" class="community-cards"></div>
+
+        <div id="showdown-banner" class="showdown-banner hidden"></div>
+
+        <div class="log-box">
+          <div id="event-logs" class="event-logs"></div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 4. 底部操作区（我的面板） -->
+    <footer class="my-panel">
+      <div class="my-info">
+        <div id="my-cards" class="my-cards"></div>
+        <div class="my-meta">
+          <div class="my-meta-row">
+            <span id="my-name" class="my-name">未入座</span>
+            <span id="my-hand-hint" class="badge badge-hint hidden"></span>
+          </div>
+          <div class="my-meta-row">
+            <span id="my-chips" class="my-chips">筹码：0</span>
+            <span id="my-debt" class="my-debt hidden"></span>
+          </div>
+        </div>
+      </div>
+
+      <div id="action-area" class="action-area">
+        <!-- 正常行动按钮 / 待淘汰续命条 / 等待提示 由 JS 动态渲染 -->
+      </div>
+    </footer>
+  </div>
+
+  <!-- 弹窗：房主牌桌设置 -->
+  <div id="modal-settings" class="overlay hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>牌桌与锦标赛设置</h2>
+        <button class="btn-close" data-close="modal-settings">×</button>
+      </div>
+      <form id="settings-form" class="modal-body form-grid">
+        <label>
+          人数上限 (2~9)
+          <input type="number" name="maxPlayers" min="2" max="9" required />
+        </label>
+        <label>
+          初始筹码 (500~100,000)
+          <input type="number" name="startingChips" min="500" max="100000" step="100" required />
+        </label>
+        <label>
+          单步思考时间
+          <select name="turnTimeoutSeconds">
+            <option value="15">15 秒</option>
+            <option value="30">30 秒</option>
+            <option value="60">60 秒</option>
+            <option value="0">不限时</option>
+          </select>
+        </label>
+        <label>
+          涨盲规则
+          <select name="blindScheduleType">
+            <option value="preset">预设阶梯表</option>
+            <option value="double">每次翻倍</option>
+          </select>
+        </label>
+        <label>
+          初始小盲 (SB)
+          <input type="number" name="initialSmallBlind" min="1" required />
+        </label>
+        <label>
+          初始大盲 (BB)
+          <input type="number" name="initialBigBlind" min="1" required />
+        </label>
+        <label>
+          涨盲触发方式
+          <select name="blindIncreaseMode" id="cfg-blind-mode">
+            <option value="time">按时间（分钟）</option>
+            <option value="hands">按手数</option>
+          </select>
+        </label>
+        <label>
+          <span id="cfg-interval-label">涨盲间隔（3~15 分钟）</span>
+          <input type="number" name="blindIncreaseInterval" id="cfg-blind-interval" min="3" max="20" required />
+        </label>
+        <div class="modal-footer full-span">
+          <button type="button" class="btn btn-ghost" data-close="modal-settings">取消</button>
+          <button type="submit" class="btn btn-primary">保存设置</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 弹窗：借贷中心 -->
+  <div id="modal-loan" class="overlay hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h2>借贷中心</h2>
+        <button class="btn-close" data-close="modal-loan">×</button>
+      </div>
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="loan-system">系统借贷 (10%)</button>
+        <button class="tab-btn" data-tab="loan-p2p">向玩家借款</button>
+        <button class="tab-btn" data-tab="loan-repay">我的欠款 / 还款</button>
+      </div>
+      <div class="modal-body">
+        <!-- Tab 1: 系统借贷 -->
+        <div id="tab-loan-system" class="tab-panel">
+          <p class="helper-text">系统借贷不限额度，固定 10% 利率，审批即时通过（手牌进行中则在本手结束后到账）。</p>
+          <form id="form-system-loan" class="inline-form">
+            <label>
+              借款金额（正整数）
+              <input type="number" id="sys-loan-amount" min="1" step="100" value="1000" required />
+            </label>
+            <div class="preview-line">
+              预计应还总额：<strong id="sys-loan-preview">1100</strong> 筹码
+            </div>
+            <button type="submit" class="btn btn-primary">立即向系统借款</button>
+          </form>
+        </div>
+
+        <!-- Tab 2: 玩家间借贷 -->
+        <div id="tab-loan-p2p" class="tab-panel hidden">
+          <p class="helper-text">向牌桌其他玩家发起借款，利率范围 0% ~ 10%（不得超过系统利率），需对方同意后生效。</p>
+          <form id="form-p2p-loan" class="inline-form">
+            <label>
+              选择出借人
+              <select id="p2p-lender-select" required></select>
+            </label>
+            <label>
+              借款金额（正整数）
+              <input type="number" id="p2p-loan-amount" min="1" step="50" value="500" required />
+            </label>
+            <label>
+              约定利率（0% ~ 10%）
+              <input type="number" id="p2p-loan-rate" min="0" max="10" step="0.5" value="0" required />
+            </label>
+            <div class="preview-line">
+              预计应还总额：<strong id="p2p-loan-preview">500</strong> 筹码
+            </div>
+            <button type="submit" class="btn btn-primary">发送借款请求</button>
+          </form>
+        </div>
+
+        <!-- Tab 3: 我的欠款与还款 -->
+        <div id="tab-loan-repay" class="tab-panel hidden">
+          <p class="helper-text">手牌间隙可随时向系统或玩家还款（部分还款或全额还清）。</p>
+          <div id="my-loans-list" class="loans-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 弹窗：战绩榜单与借贷账本 -->
+  <div id="modal-stats" class="overlay hidden">
+    <div class="modal-card modal-xl">
+      <div class="modal-header">
+        <h2>战绩榜单与借贷账本</h2>
+        <button class="btn-close" data-close="modal-stats">×</button>
+      </div>
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="stats-board">玩家战绩榜单</button>
+        <button class="tab-btn" data-tab="stats-ledger">借贷明细账本</button>
+      </div>
+      <div class="modal-body">
+        <div id="tab-stats-board" class="tab-panel">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>玩家</th>
+                  <th>参赛/夺冠</th>
+                  <th>手数/胜率</th>
+                  <th>累计投入</th>
+                  <th>累计结算</th>
+                  <th>系统借贷(息)</th>
+                  <th>玩家净借贷</th>
+                  <th>最终净盈亏</th>
+                </tr>
+              </thead>
+              <tbody id="stats-leaderboard-body"></tbody>
+            </table>
+          </div>
+        </div>
+        <div id="tab-stats-ledger" class="tab-panel hidden">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>借款人</th>
+                  <th>出借方</th>
+                  <th>本金</th>
+                  <th>利率</th>
+                  <th>应还总额</th>
+                  <th>已还</th>
+                  <th>状态</th>
+                </tr>
+              </thead>
+              <tbody id="stats-ledger-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/fingerprint.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
