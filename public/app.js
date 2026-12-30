@@ -39,7 +39,6 @@
   let toastTimer = null;
   let pendingNicknameSubmit = false;
 
-  // DOM refs
   const $ = (id) => document.getElementById(id);
 
   function escapeHtml(str) {
@@ -49,6 +48,10 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  function fmtNum(n) {
+    return Number(n || 0).toLocaleString('en-US');
   }
 
   function showToast(message, isError = false) {
@@ -79,6 +82,15 @@
     return Math.max(0, Math.ceil((deadlineMs - nowServer()) / 1000));
   }
 
+  function getTurnProgressPct() {
+    if (!state || !state.turnDeadlineAt || !state.config || !state.config.turnTimeoutSeconds) {
+      return 100;
+    }
+    const totalMs = state.config.turnTimeoutSeconds * 1000;
+    const leftMs = Math.max(0, state.turnDeadlineAt - nowServer());
+    return Math.min(100, Math.max(0, (leftMs / totalMs) * 100));
+  }
+
   function formatMmSs(totalSec) {
     const m = Math.floor(totalSec / 60);
     const s = totalSec % 60;
@@ -96,17 +108,29 @@
 
   function renderCardHtml(card, sizeClass = 'card-md') {
     if (card === undefined) {
-      return `<div class="card empty ${sizeClass}"></div>`;
+      return `<div class="card empty ${sizeClass}" aria-hidden="true"></div>`;
     }
     if (card === null) {
-      return `<div class="card back ${sizeClass}">?</div>`;
+      return `<div class="card back ${sizeClass}" aria-label="盖牌"></div>`;
     }
     const isRed = card.suit === 'h' || card.suit === 'd';
     const suitSymbol = { s: '♠', h: '♥', c: '♣', d: '♦' }[card.suit] || '';
     const rankStr = card.label ? card.label.slice(0, -1) : String(card.rank);
-    return `<div class="card ${isRed ? 'red' : 'black'} ${sizeClass}">
-      <span>${escapeHtml(rankStr)}</span>
-      <span class="card-suit">${suitSymbol}</span>
+    const colorClass = isRed ? 'red' : 'black';
+
+    if (sizeClass === 'card-sm') {
+      return `<div class="card ${colorClass} card-sm">
+        <span class="card-rank">${escapeHtml(rankStr)}</span>
+        <span class="card-suit-sm">${suitSymbol}</span>
+      </div>`;
+    }
+
+    return `<div class="card ${colorClass} ${sizeClass}">
+      <div class="card-corner">
+        <span class="card-rank">${escapeHtml(rankStr)}</span>
+        <span class="card-suit-sm">${suitSymbol}</span>
+      </div>
+      <span class="card-center" aria-hidden="true">${suitSymbol}</span>
     </div>`;
   }
 
@@ -181,7 +205,7 @@
 
       case 'loan:incoming': {
         showToast(
-          `${data.borrowerNickname} 向你请求借入 ${data.principal} 筹码（应还 ${data.totalDue}）`
+          `${data.borrowerNickname} 向你请求借入 ${fmtNum(data.principal)} 筹码（应还 ${fmtNum(data.totalDue)}）`
         );
         break;
       }
@@ -236,7 +260,7 @@
           : 'badge-accent');
 
     const b = state.blind;
-    $('blind-info').textContent = `Lv.${b.level} | ${b.smallBlind} / ${b.bigBlind}`;
+    $('blind-info').textContent = `Lv.${b.level} · ${fmtNum(b.smallBlind)} / ${fmtNum(b.bigBlind)}`;
     $('hand-counter').textContent = `第 ${state.handNumber} 手`;
     renderBlindCountdown();
 
@@ -244,7 +268,6 @@
     const isHost = !!(me && me.isHost);
     const isIdle = state.phase === 'Waiting' || state.phase === 'TournamentEnd';
 
-    // Red dot on 借贷中心
     const hasLoanAlert =
       (state.pendingIncomingLoans && state.pendingIncomingLoans.length > 0) ||
       (me && me.debt > 0);
@@ -277,9 +300,9 @@
     }
     if (b.mode === 'time' && b.nextIncreaseAt) {
       const sec = formatSecondsLeft(b.nextIncreaseAt);
-      el.textContent = `涨盲倒计时 ${formatMmSs(sec)}`;
+      el.textContent = `涨盲 ${formatMmSs(sec)}`;
     } else if (b.mode === 'hands' && b.handsUntilNextBlind !== null) {
-      el.textContent = `距离涨盲 ${b.handsUntilNextBlind} 手`;
+      el.textContent = `${b.handsUntilNextBlind} 手后涨盲`;
     } else {
       el.textContent = '';
     }
@@ -300,11 +323,11 @@
         return `<div class="incoming-item">
           <div>
             <strong>${escapeHtml(l.borrowerNickname)}</strong>
-            向你请求借入 <strong>${l.principal}</strong> 筹码
-            （利率 ${ratePct}%，应还 <strong>${l.totalDue}</strong>）
+            向你请求借入 <strong class="text-gold">${fmtNum(l.principal)}</strong> 筹码
+            （利率 ${ratePct}%，应还 <strong class="text-gold">${fmtNum(l.totalDue)}</strong>）
           </div>
           <div class="incoming-actions">
-            <button class="btn btn-primary btn-sm" data-respond-loan="${l.id}" data-accept="true">同意</button>
+            <button class="btn btn-gold btn-sm" data-respond-loan="${l.id}" data-accept="true">同意借出</button>
             <button class="btn btn-ghost btn-sm" data-respond-loan="${l.id}" data-accept="false">拒绝</button>
           </div>
         </div>`;
@@ -318,7 +341,7 @@
     const isHost = !!(state.me && state.me.isHost);
 
     if (state.players.length === 0) {
-      grid.innerHTML = `<div class="seat-card"><span class="status-muted">暂无玩家入座</span></div>`;
+      grid.innerHTML = `<div class="seat-card"><span class="status-muted">等待玩家入座...</span></div>`;
     } else {
       grid.innerHTML = state.players
         .map((p) => {
@@ -332,13 +355,13 @@
 
           const tags = [];
           if (p.isHost) tags.push('<span class="badge badge-primary">房主</span>');
-          if (p.isDealer) tags.push('<span class="badge badge-warn">D庄</span>');
-          if (p.isSB) tags.push('<span class="badge badge-neutral">SB</span>');
-          if (p.isBB) tags.push('<span class="badge badge-neutral">BB</span>');
+          if (p.isDealer) tags.push('<span class="puck puck-dealer" title="庄家">D</span>');
+          if (p.isSB) tags.push('<span class="puck puck-sb" title="小盲">SB</span>');
+          if (p.isBB) tags.push('<span class="puck puck-bb" title="大盲">BB</span>');
           if (p.pendingElimination) tags.push('<span class="badge badge-danger">待淘汰</span>');
           if (p.eliminated) {
             tags.push(
-              `<span class="badge badge-neutral">已淘汰${p.finishRank ? ` #${p.finishRank}` : ''}</span>`
+              `<span class="badge badge-neutral">淘汰${p.finishRank ? ` #${p.finishRank}` : ''}</span>`
             );
           }
           if (!p.online) tags.push('<span class="badge badge-danger">离线</span>');
@@ -353,7 +376,14 @@
               p.fingerprintId
             )}">思考中${left}</span>`;
           } else if (p.lastAction) {
-            statusText = `<span>${ACTION_LABELS[p.lastAction] || escapeHtml(p.lastAction)}</span>`;
+            const actClass =
+              p.lastAction === 'allin'
+                ? 'badge badge-warn'
+                : p.lastAction === 'fold'
+                  ? 'status-muted'
+                  : '';
+            const actText = ACTION_LABELS[p.lastAction] || escapeHtml(p.lastAction);
+            statusText = actClass ? `<span class="${actClass}">${actText}</span>` : `<span>${actText}</span>`;
           }
 
           const kickBtn =
@@ -370,21 +400,29 @@
                   .join('')}</div>`
               : '';
 
+          const turnBarHtml =
+            p.isCurrentTurn && state.turnDeadlineAt
+              ? `<div class="seat-turn-bar"><div class="seat-turn-bar-fill" data-turn-bar="${escapeHtml(
+                  p.fingerprintId
+                )}" style="width:${getTurnProgressPct().toFixed(1)}%"></div></div>`
+              : '';
+
           return `<div class="${classes.join(' ')}">
+            ${turnBarHtml}
             <div class="seat-header">
               <span class="seat-name" title="${escapeHtml(p.nickname)}">${escapeHtml(p.nickname)}${
-            isSelf ? ' (我)' : ''
+            isSelf ? ' <span class="seat-self-tag">· 我</span>' : ''
           }</span>
               ${kickBtn}
             </div>
             <div class="seat-tags">${tags.join('')}</div>
             <div class="seat-stats">
-              <span class="seat-chips">${p.chips}</span>
-              ${p.debt > 0 ? `<span class="seat-debt">欠:${p.debt}</span>` : ''}
+              <span class="seat-chips"><span class="chip-dot" aria-hidden="true"></span>${fmtNum(p.chips)}</span>
+              ${p.debt > 0 ? `<span class="seat-debt">欠 ${fmtNum(p.debt)}</span>` : ''}
             </div>
             <div class="seat-meta">
               <span>${statusText}</span>
-              ${p.currentRoundBet > 0 ? `<span class="seat-bet">本轮 ${p.currentRoundBet}</span>` : ''}
+              ${p.currentRoundBet > 0 ? `<span class="seat-bet">本轮 ${fmtNum(p.currentRoundBet)}</span>` : ''}
             </div>
             ${cardsHtml}
           </div>`;
@@ -392,23 +430,25 @@
         .join('');
     }
 
-    // Spectators bar
     const specBar = $('spectators-bar');
     const specs = (state.spectators || []).filter((s) => s.online);
     if (specs.length > 0) {
       specBar.classList.remove('hidden');
-      specBar.textContent = `观战中（下届自动入座）：${specs.map((s) => s.nickname).join('、')}`;
+      specBar.textContent = `观战席（下届比赛自动入座）：${specs.map((s) => s.nickname).join('、')}`;
     } else {
       specBar.classList.add('hidden');
     }
   }
 
   function renderBoard() {
-    $('total-pot').textContent = `底池：${state.totalPot || 0}`;
+    $('total-pot').textContent = `底池 ${fmtNum(state.totalPot || 0)}`;
     const sidePotsEl = $('side-pots');
     if (state.pots && state.pots.length > 1) {
       sidePotsEl.innerHTML = state.pots
-        .map((pot) => `<span class="badge badge-neutral">${escapeHtml(pot.name)} ${pot.amount}</span>`)
+        .map(
+          (pot) =>
+            `<span class="badge badge-warn">${escapeHtml(pot.name)} ${fmtNum(pot.amount)}</span>`
+        )
         .join('');
     } else {
       sidePotsEl.innerHTML = '';
@@ -426,13 +466,16 @@
   function renderShowdownBanner() {
     const el = $('showdown-banner');
     const sd = state.lastShowdown;
-    if (!sd || (state.phase !== 'Showdown' && state.phase !== 'Settlement' && state.phase !== 'TournamentEnd')) {
+    if (
+      !sd ||
+      (state.phase !== 'Showdown' && state.phase !== 'Settlement' && state.phase !== 'TournamentEnd')
+    ) {
       el.classList.add('hidden');
       return;
     }
     const parts = (sd.potResults || []).map((r) => {
       const names = (r.winnerNicknames || r.winners || []).join('、');
-      return `${r.name} ${r.amount} → ${names}${r.handName ? `（${r.handName}）` : ''}`;
+      return `${r.name} ${fmtNum(r.amount)} → ${names}${r.handName ? `（${r.handName}）` : ''}`;
     });
     el.textContent = parts.join(' ｜ ');
     el.classList.remove('hidden');
@@ -440,9 +483,9 @@
 
   function renderLogs() {
     const el = $('event-logs');
-    const logs = (state.logs || []).slice(-4);
+    const logs = (state.logs || []).slice(-3);
     if (logs.length === 0) {
-      el.innerHTML = '<div class="event-log-item">等待牌局开始...</div>';
+      el.innerHTML = '<div class="event-log-item"><span>等待牌局开始...</span></div>';
       return;
     }
     el.innerHTML = logs
@@ -456,6 +499,7 @@
   }
 
   function renderMyPanel() {
+    const panel = $('my-panel');
     const me = state.me;
     const cardsEl = $('my-cards');
     const nameEl = $('my-name');
@@ -464,11 +508,13 @@
     const debtEl = $('my-debt');
     const actionArea = $('action-area');
 
+    panel.classList.toggle('my-turn', !!(me && me.actionInfo));
+
     if (!me) {
       cardsEl.innerHTML = '';
       nameEl.textContent = '未入座';
       hintEl.classList.add('hidden');
-      chipsEl.textContent = '筹码：0';
+      chipsEl.textContent = '筹码 0';
       debtEl.classList.add('hidden');
       actionArea.innerHTML = '<span class="action-status-text">请先输入昵称入座</span>';
       return;
@@ -485,9 +531,9 @@
       return;
     }
 
-    chipsEl.textContent = `筹码：${me.chips}`;
+    chipsEl.innerHTML = `<span class="chip-dot" aria-hidden="true"></span>${fmtNum(me.chips)}`;
     if (me.debt > 0) {
-      debtEl.textContent = `当前欠款：${me.debt}`;
+      debtEl.textContent = `欠款 ${fmtNum(me.debt)}`;
       debtEl.classList.remove('hidden');
     } else {
       debtEl.classList.add('hidden');
@@ -511,7 +557,7 @@
       const left = state.rebuyDeadlineAt ? formatSecondsLeft(state.rebuyDeadlineAt) : 0;
       actionArea.innerHTML = `<div class="rebuy-bar">
         <span>筹码已归零（剩余 <span id="rebuy-sec">${left}</span>s），可借贷续命</span>
-        <button class="btn btn-primary btn-sm" id="btn-goto-loan">前往借贷续命</button>
+        <button class="btn btn-gold btn-sm" id="btn-goto-loan">前往借贷续命</button>
         <button class="btn btn-ghost btn-sm" id="btn-forfeit-rebuy">放弃并观战</button>
       </div>`;
       $('btn-goto-loan').addEventListener('click', () => openLoanModal('loan-system'));
@@ -522,7 +568,7 @@
     // My turn to act
     if (me.actionInfo) {
       const ai = me.actionInfo;
-      const callLabel = ai.canCheck ? '过牌' : `跟注 ${ai.callAmount}`;
+      const callLabel = ai.canCheck ? '过牌' : `跟注 ${fmtNum(ai.callAmount)}`;
       const callType = ai.canCheck ? 'check' : 'call';
       const defaultRaise = ai.minRaiseTo;
 
@@ -537,20 +583,21 @@
 
       actionArea.innerHTML = `
         <div class="action-row">
-          <button class="btn btn-danger" id="act-fold">弃牌</button>
-          <button class="btn btn-primary" id="act-check-call">${callLabel}</button>
-          <button class="btn btn-accent" id="act-allin">All-in (${ai.maxRaiseTo})</button>
+          <button class="btn btn-danger" id="act-fold" title="快捷键 F">弃牌</button>
+          <button class="btn btn-primary" id="act-check-call" title="快捷键 C">${callLabel}</button>
+          <button class="btn btn-accent" id="act-allin">All-in (${fmtNum(ai.maxRaiseTo)})</button>
         </div>
         ${
           ai.canRaise
             ? `<div class="raise-controls">
-                <button class="btn btn-ghost btn-sm" id="act-half-pot">1/2池</button>
-                <button class="btn btn-ghost btn-sm" id="act-full-pot">底池</button>
+                <button class="btn btn-chip" id="act-min-raise">最小</button>
+                <button class="btn btn-chip" id="act-half-pot">1/2池</button>
+                <button class="btn btn-chip" id="act-full-pot">底池</button>
                 <input type="range" class="raise-slider" id="raise-slider"
                   min="${ai.minRaiseTo}" max="${ai.maxRaiseTo}" value="${defaultRaise}" />
                 <input type="number" class="raise-input" id="raise-input"
                   min="${ai.minRaiseTo}" max="${ai.maxRaiseTo}" value="${defaultRaise}" />
-                <button class="btn btn-primary" id="act-raise">${state.currentBet === 0 ? '下注' : '加注'}</button>
+                <button class="btn btn-gold" id="act-raise">${state.currentBet === 0 ? '下注' : '加注'}</button>
               </div>`
             : ''
         }
@@ -563,6 +610,10 @@
       if (ai.canRaise) {
         const slider = $('raise-slider');
         const input = $('raise-input');
+        const syncRaise = (v) => {
+          slider.value = String(v);
+          input.value = String(v);
+        };
         slider.addEventListener('input', () => {
           input.value = slider.value;
         });
@@ -570,14 +621,9 @@
           const v = Math.min(ai.maxRaiseTo, Math.max(ai.minRaiseTo, Number(input.value) || ai.minRaiseTo));
           slider.value = String(v);
         });
-        $('act-half-pot').addEventListener('click', () => {
-          slider.value = String(halfPot);
-          input.value = String(halfPot);
-        });
-        $('act-full-pot').addEventListener('click', () => {
-          slider.value = String(fullPot);
-          input.value = String(fullPot);
-        });
+        $('act-min-raise').addEventListener('click', () => syncRaise(ai.minRaiseTo));
+        $('act-half-pot').addEventListener('click', () => syncRaise(halfPot));
+        $('act-full-pot').addEventListener('click', () => syncRaise(fullPot));
         $('act-raise').addEventListener('click', () => {
           const amt = Math.round(Number(input.value));
           sendWs('game:action', { type: 'raise', amount: amt });
@@ -600,9 +646,9 @@
       }，等待房主开启新一届</span>`;
     } else if (state.currentTurnFp) {
       const actor = state.players.find((p) => p.fingerprintId === state.currentTurnFp);
-      actionArea.innerHTML = `<span class="action-status-text">等待 ${escapeHtml(
+      actionArea.innerHTML = `<span class="action-status-text">等待 <strong>${escapeHtml(
         actor ? actor.nickname : '其他玩家'
-      )} 行动...</span>`;
+      )}</strong> 行动...</span>`;
     } else {
       actionArea.innerHTML = '<span class="action-status-text">牌局结算中...</span>';
     }
@@ -616,6 +662,10 @@
 
   function closeModal(id) {
     $(id).classList.add('hidden');
+  }
+
+  function hasOpenModal() {
+    return !!document.querySelector('.overlay:not(.hidden)');
   }
 
   function openSettingsModal() {
@@ -669,9 +719,9 @@
       select.innerHTML = others
         .map(
           (p) =>
-            `<option value="${escapeHtml(p.fingerprintId)}">${escapeHtml(p.nickname)}（筹码 ${
+            `<option value="${escapeHtml(p.fingerprintId)}">${escapeHtml(p.nickname)}（筹码 ${fmtNum(
               p.chips
-            }）</option>`
+            )}）</option>`
         )
         .join('');
       if (others.some((p) => p.fingerprintId === prevVal)) {
@@ -699,12 +749,16 @@
         const ratePct = Math.round(l.interestRate * 10000) / 100;
         return `<div class="loan-item">
           <div class="loan-item-info">
-            <div><strong>欠 ${escapeHtml(l.lenderNickname)}</strong> · 本金 ${l.principal}（利率 ${ratePct}%）</div>
-            <div class="status-muted">应还 ${l.totalDue} ｜ 已还 ${l.repaidAmount} ｜ <strong>剩余 ${l.remainingDue}</strong></div>
+            <div><strong>欠 ${escapeHtml(l.lenderNickname)}</strong> · 本金 ${fmtNum(
+          l.principal
+        )}（利率 ${ratePct}%）</div>
+            <div class="status-muted">应还 ${fmtNum(l.totalDue)} ｜ 已还 ${fmtNum(
+          l.repaidAmount
+        )} ｜ <strong class="text-gold">剩余 ${fmtNum(l.remainingDue)}</strong></div>
           </div>
           <div class="loan-item-actions">
             <input type="number" min="1" max="${l.remainingDue}" value="${l.remainingDue}" id="repay-amt-${l.id}" />
-            <button class="btn btn-primary btn-sm" data-repay-loan="${l.id}">还款</button>
+            <button class="btn btn-gold btn-sm" data-repay-loan="${l.id}">还款</button>
           </div>
         </div>`;
       })
@@ -722,15 +776,15 @@
         .map((r) => {
           const winPct = `${(r.winRate * 100).toFixed(1)}%`;
           const profitClass = r.netProfit > 0 ? 'profit-pos' : r.netProfit < 0 ? 'profit-neg' : '';
-          const profitSign = r.netProfit > 0 ? `+${r.netProfit}` : String(r.netProfit);
-          const p2pSign = r.playerNetLoan > 0 ? `+${r.playerNetLoan}` : String(r.playerNetLoan);
+          const profitSign = r.netProfit > 0 ? `+${fmtNum(r.netProfit)}` : fmtNum(r.netProfit);
+          const p2pSign = r.playerNetLoan > 0 ? `+${fmtNum(r.playerNetLoan)}` : fmtNum(r.playerNetLoan);
           return `<tr>
             <td><strong>${escapeHtml(r.nickname)}</strong></td>
             <td>${r.tournamentsPlayed} / ${r.tournamentsWon}</td>
             <td>${r.handsPlayed} (${winPct})</td>
-            <td>${r.totalBuyIn}</td>
-            <td>${r.totalCashOut}</td>
-            <td>${r.systemLoanPrincipal} (${r.systemLoanInterest})</td>
+            <td>${fmtNum(r.totalBuyIn)}</td>
+            <td>${fmtNum(r.totalCashOut)}</td>
+            <td>${fmtNum(r.systemLoanPrincipal)} (${fmtNum(r.systemLoanInterest)})</td>
             <td>${p2pSign}</td>
             <td class="${profitClass}">${profitSign}</td>
           </tr>`;
@@ -758,10 +812,10 @@
             <td>#${l.id}</td>
             <td>${escapeHtml(l.borrowerNickname)}</td>
             <td>${escapeHtml(l.lenderNickname)}</td>
-            <td>${l.principal}</td>
+            <td>${fmtNum(l.principal)}</td>
             <td>${ratePct}</td>
-            <td>${l.totalDue}</td>
-            <td>${l.repaidAmount}</td>
+            <td>${fmtNum(l.totalDue)}</td>
+            <td>${fmtNum(l.repaidAmount)}</td>
             <td><span class="badge ${statusClass}">${LOAN_STATUS_LABELS[l.status] || l.status}</span></td>
           </tr>`;
         })
@@ -782,7 +836,6 @@
   // --- Event Listeners ---
 
   function bindEvents() {
-    // Entry nickname form
     $('entry-form').addEventListener('submit', (e) => {
       e.preventDefault();
       const nick = $('entry-nickname').value.trim();
@@ -791,7 +844,6 @@
       sendWs('player:auth', { fingerprintId, nickname: nick });
     });
 
-    // Topbar buttons
     $('btn-stats').addEventListener('click', () => {
       sendWs('stats:fetch');
       openModal('modal-stats');
@@ -812,7 +864,6 @@
       }
     });
 
-    // Modal close buttons & backdrop clicks
     document.querySelectorAll('[data-close]').forEach((btn) => {
       btn.addEventListener('click', () => closeModal(btn.dataset.close));
     });
@@ -823,7 +874,6 @@
       });
     });
 
-    // Tabs
     document.querySelectorAll('.modal-card .tab-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const modal = btn.closest('.overlay');
@@ -831,7 +881,6 @@
       });
     });
 
-    // Settings form
     $('cfg-blind-mode').addEventListener('change', updateBlindIntervalLabel);
     $('settings-form').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -850,10 +899,17 @@
       closeModal('modal-settings');
     });
 
-    // System loan preview & submit
-    $('sys-loan-amount').addEventListener('input', () => {
+    // System loan presets, preview & submit
+    function updateSysLoanPreview() {
       const amt = Math.max(0, Math.floor(Number($('sys-loan-amount').value) || 0));
-      $('sys-loan-preview').textContent = String(Math.ceil(amt * 1.1));
+      $('sys-loan-preview').textContent = fmtNum(Math.ceil(amt * 1.1));
+    }
+    $('sys-loan-amount').addEventListener('input', updateSysLoanPreview);
+    document.querySelectorAll('[data-sys-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        $('sys-loan-amount').value = btn.dataset.sysPreset;
+        updateSysLoanPreview();
+      });
     });
     $('form-system-loan').addEventListener('submit', (e) => {
       e.preventDefault();
@@ -866,7 +922,7 @@
     function updateP2pPreview() {
       const amt = Math.max(0, Math.floor(Number($('p2p-loan-amount').value) || 0));
       const ratePct = Math.min(10, Math.max(0, Number($('p2p-loan-rate').value) || 0));
-      $('p2p-loan-preview').textContent = String(Math.ceil(amt * (1 + ratePct / 100)));
+      $('p2p-loan-preview').textContent = fmtNum(Math.ceil(amt * (1 + ratePct / 100)));
     }
     $('p2p-loan-amount').addEventListener('input', updateP2pPreview);
     $('p2p-loan-rate').addEventListener('input', updateP2pPreview);
@@ -908,18 +964,45 @@
       sendWs('loan:repay', { loanId, amount });
       setTimeout(() => sendWs('stats:fetch'), 150);
     });
+
+    // Keyboard ergonomics: Esc closes modal; F / C quick action when it's my turn
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        document.querySelectorAll('.overlay:not(.hidden)').forEach((ov) => {
+          if (ov.id !== 'entry-overlay') ov.classList.add('hidden');
+        });
+        return;
+      }
+
+      if (hasOpenModal()) return;
+      const tag = document.activeElement ? document.activeElement.tagName : '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (!state || !state.me || !state.me.actionInfo) return;
+
+      const key = e.key.toLowerCase();
+      if (key === 'f') {
+        sendWs('game:action', { type: 'fold' });
+      } else if (key === 'c') {
+        sendWs('game:action', { type: state.me.actionInfo.canCheck ? 'check' : 'call' });
+      }
+    });
   }
 
-  // Live 1-second timer tick for countdowns
+  // Smooth timer tick for countdowns & progress bar
   function startTickLoop() {
     setInterval(() => {
       if (!state) return;
       renderBlindCountdown();
 
       if (state.currentTurnFp && state.turnDeadlineAt) {
-        const badge = document.querySelector(`[data-turn-timer="${CSS.escape(state.currentTurnFp)}"]`);
+        const escaped = CSS.escape(state.currentTurnFp);
+        const badge = document.querySelector(`[data-turn-timer="${escaped}"]`);
         if (badge) {
           badge.textContent = `思考中 ${formatSecondsLeft(state.turnDeadlineAt)}s`;
+        }
+        const bar = document.querySelector(`[data-turn-bar="${escaped}"]`);
+        if (bar) {
+          bar.style.width = `${getTurnProgressPct().toFixed(1)}%`;
         }
       }
 
@@ -929,10 +1012,8 @@
           secEl.textContent = String(formatSecondsLeft(state.rebuyDeadlineAt));
         }
       }
-    }, 500);
+    }, 250);
   }
-
-  // --- Bootstrap ---
 
   async function init() {
     bindEvents();
