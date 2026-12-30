@@ -272,3 +272,114 @@ test('P2P loan validation, approval, repayment, and host transfer on disconnect'
     await srv.close();
   }
 });
+
+test('Host can kick offline player mid-hand (forced fold, dead money kept, reconnect only enters next tournament)', async () => {
+  const srv = await startTestServer({
+    hostTransferTimeoutMs: 500,
+    rebuyGraceWindowMs: 200,
+    betweenHandsDelayMs: 60,
+  });
+
+  const c1 = new TestClient(srv.url);
+  const c2 = new TestClient(srv.url);
+  const c3 = new TestClient(srv.url);
+  let c2Reconnect = null;
+  await Promise.all([c1.ready, c2.ready, c3.ready]);
+
+  try {
+    // 3 players join: Alice (seat 0, host), Bob (seat 1), Carol (seat 2)
+    c1.send('player:auth', { fingerprintId: 'fp_k1', nickname: 'Alice' });
+    await c1.waitForState((s) => s.players.length === 1);
+    c2.send('player:auth', { fingerprintId: 'fp_k2', nickname: 'Bob' });
+    await c2.waitForState((s) => s.players.length === 2);
+    c3.send('player:auth', { fingerprintId: 'fp_k3', nickname: 'Carol' });
+    await c3.waitForState((s) => s.players.length === 3);
+
+    c1.send('table:update_config', {
+      config: {
+        startingChips: 1000,
+        initialSmallBlind: 10,
+        initialBigBlind: 20,
+        turnTimeoutSeconds: 0,
+      },
+    });
+    await c1.waitForState((s) => s.config.startingChips === 1000);
+
+    // Start tournament: 3 players -> Seat 0 (Alice) = BTN, Seat 1 (Bob) = SB (10), Seat 2 (Carol) = BB (20)
+    // Pre-flop first actor is Seat 0 (Alice)
+    c1.send('game:start');
+    const stStart = await c1.waitForState((s) => s.phase === 'PreFlop' && s.handNumber === 1);
+    assert.equal(stStart.currentTurnFp, 'fp_k1');
+    assert.equal(stStart.totalPot, 30); // SB 10 + BB 20
+
+    // Alice calls 20 -> now Bob's turn (SB, already posted 10, totalPot = 50)
+    c1.send('game:action', { type: 'call' });
+    const stBobTurn = await c1.waitForState((s) => s.currentTurnFp === 'fp_k2');
+    assert.equal(stBobTurn.totalPot, 50);
+
+    // Bob goes offline during his turn!
+    await c2.close();
+    await c1.waitForState((s) => s.players.find((p) => p.fingerprintId === 'fp_k2')?.online === false);
+
+    // Non-host (Carol) cannot kick offline Bob
+    const nonHostErrPromise = c3.waitFor((m) => m.event === 'error');
+    c3.send('table:kick', { targetFp: 'fp_k2' });
+    const nonHostErr = await nonHostErrPromise;
+    assert.match(nonHostErr.data.message, /仅房主/);
+
+    // Host (Alice) kicks offline Bob mid-hand!
+    // Bob is forced to fold, his 10 SB stays in the pot (totalPot still 50), and turn advances to Carol!
+    c1.send('table:kick', { targetFp: 'fp_k2' });
+    const stAfterKick = await c1.waitForState(
+      (s) => s.players.length === 2 && s.currentTurnFp === 'fp_k3'
+    );
+    assert.equal(stAfterKick.totalPot, 50); // Dead money preserved!
+    assert.equal(stAfterKick.players.some((p) => p.fingerprintId === 'fp_k2'), false);
+
+    // Bob reconnects mid-tournament -> must be spectator (cannot rejoin current tournament)
+    c2Reconnect = new TestClient(srv.url);
+    await c2Reconnect.ready;
+    c2Reconnect.send('player:auth', { fingerprintId: 'fp_k2' });
+    const stBobSpec = await c2Reconnect.waitForState((s) => s.me && s.me.role === 'spectator');
+    assert.equal(stBobSpec.me.role, 'spectator');
+    assert.equal(stBobSpec.players.some((p) => p.fingerprintId === 'fp_k2'), false);
+
+    // Carol folds -> Alice wins the full pot of 50 (including Bob's 10 SB dead money)
+    const sdPromise = c1.waitFor((m) => m.event === 'game:showdown');
+    c3.send('game:action', { type: 'fold' });
+    const sd = await sdPromise;
+    assert.equal(sd.data.payouts.fp_k1, 50);
+
+    // Wait for Hand 2 to start with only Alice and Carol (Bob still spectating)
+    const stHand2 = await c1.waitForState((s) => s.phase === 'PreFlop' && s.handNumber === 2);
+    assert.equal(stHand2.players.length, 2);
+
+    // Now Carol goes offline mid-hand and Alice kicks Carol -> only Alice remains -> TournamentEnd!
+    await c3.close();
+    await c1.waitForState((s) => s.players.find((p) => p.fingerprintId === 'fp_k3')?.online === false);
+    c1.send('table:kick', { targetFp: 'fp_k3' });
+
+    const stEnd = await c1.waitForState((s) => s.phase === 'TournamentEnd');
+    assert.equal(stEnd.tournamentWinnerFp, 'fp_k1');
+
+    // On TournamentEnd, waiting spectator Bob is automatically seated for the next tournament!
+    const stBobSeated = await c2Reconnect.waitForState(
+      (s) => s.phase === 'TournamentEnd' && s.me && s.me.role === 'player'
+    );
+    assert.equal(stBobSeated.me.role, 'player');
+    assert.equal(stBobSeated.players.some((p) => p.fingerprintId === 'fp_k2'), true);
+
+    // Host starts new tournament -> both Alice and Bob start fresh with 1000 chips!
+    c1.send('game:start');
+    const stNewTourney = await c2Reconnect.waitForState(
+      (s) => s.phase === 'PreFlop' && s.handNumber === 1
+    );
+    assert.equal(stNewTourney.players.length, 2);
+  } finally {
+    await c1.close();
+    await c2.close();
+    await c3.close();
+    if (c2Reconnect) await c2Reconnect.close();
+    await srv.close();
+  }
+});

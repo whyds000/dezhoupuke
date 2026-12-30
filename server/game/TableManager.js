@@ -59,6 +59,8 @@ class TableManager extends EventEmitter {
     this.lastShowdown = null;
     this.rebuyDeadlineAt = null;
     this.eliminationCounter = 0; // tracks elimination order for ranking
+    /** @type {Array<{fp: string, totalBet: number, folded: boolean}>} */
+    this.kickedHandContributions = [];
 
     // Recent event logs (ring buffer)
     this.logs = [];
@@ -393,9 +395,6 @@ class TableManager extends EventEmitter {
     if (hostFp === targetFp) {
       throw new Error('不能踢出自己');
     }
-    if (this.isHandInProgress()) {
-      throw new Error('手牌进行中不可踢出玩家，请在手牌间隙操作');
-    }
     const target = this.seatedPlayers.get(targetFp);
     if (!target) {
       throw new Error('目标玩家不在牌桌中');
@@ -404,9 +403,107 @@ class TableManager extends EventEmitter {
       throw new Error('仅可踢出离线玩家');
     }
 
+    const wasInTournament = this.isTournamentRunning();
+    const wasInHand = this.isHandInProgress() && target.inHand;
+    const wasUnfoldedInHand = wasInHand && !target.folded;
+    const wasCurrentTurn = this.currentTurnFp === targetFp;
+    const wasPendingElimination = target.pendingElimination;
+    const kickedSeatIndex = target.seatIndex;
+    const deadBet = target.totalHandBet;
+
+    // Preserve any chips already committed to the current pot as folded dead money
+    if (wasInHand && deadBet > 0) {
+      this.kickedHandContributions.push({
+        fp: targetFp,
+        totalBet: deadBet,
+        folded: true,
+      });
+    }
+
+    // Settle remaining stack for tournament stats if kicked during an active tournament
+    if (wasInTournament) {
+      this.db.recordTournamentFinish(targetFp, target.chips, false);
+    }
+
     this.seatedPlayers.delete(targetFp);
     this.db.updatePlayerSeatAndChips(targetFp, null, target.chips);
-    this._emitLog(`房主踢出了离线玩家 ${target.nickname}`);
+
+    if (wasUnfoldedInHand) {
+      this._emitLog(`房主踢出了离线玩家 ${target.nickname}（已强制弃牌，移出本场牌局）`);
+    } else {
+      this._emitLog(`房主踢出了离线玩家 ${target.nickname}`);
+    }
+
+    if (wasInHand) {
+      if (wasCurrentTurn) {
+        if (this._turnTimer) {
+          clearTimeout(this._turnTimer);
+          this._turnTimer = null;
+        }
+        this.currentTurnFp = null;
+        this.turnDeadlineAt = null;
+        this._advanceAfterAction(kickedSeatIndex);
+        return;
+      }
+
+      const nonFolded = this._getInHandPlayersOrdered().filter((p) => !p.folded);
+      if (nonFolded.length === 1) {
+        if (this._turnTimer) {
+          clearTimeout(this._turnTimer);
+          this._turnTimer = null;
+        }
+        this.currentTurnFp = null;
+        this.turnDeadlineAt = null;
+        this._settleFoldWin(nonFolded[0]);
+        return;
+      }
+      if (nonFolded.length === 0) {
+        if (this._turnTimer) {
+          clearTimeout(this._turnTimer);
+          this._turnTimer = null;
+        }
+        this.currentTurnFp = null;
+        this.turnDeadlineAt = null;
+        this._enterSettlement();
+        return;
+      }
+      if (this._shouldRunOutBoardImmediately()) {
+        if (this._turnTimer) {
+          clearTimeout(this._turnTimer);
+          this._turnTimer = null;
+        }
+        this.currentTurnFp = null;
+        this.turnDeadlineAt = null;
+        this._runOutToShowdown();
+        return;
+      }
+
+      this._emitState();
+      return;
+    }
+
+    if (this.phase === 'Settlement') {
+      if (wasPendingElimination) {
+        const stillPending = [...this.seatedPlayers.values()].some((pl) => pl.pendingElimination);
+        if (!stillPending) {
+          if (this._rebuyTimer) {
+            clearTimeout(this._rebuyTimer);
+            this._rebuyTimer = null;
+          }
+          this.rebuyDeadlineAt = null;
+          this._scheduleNextHandOrEnd();
+          return;
+        }
+      } else {
+        const stillPending = [...this.seatedPlayers.values()].some((pl) => pl.pendingElimination);
+        const alive = this._getAlivePlayersOrdered();
+        if (!stillPending && alive.length <= 1) {
+          this._endTournament(alive[0] || null);
+          return;
+        }
+      }
+    }
+
     this._emitState();
   }
 
@@ -606,6 +703,7 @@ class TableManager extends EventEmitter {
     this.deck = this.options.deckFactory();
     this.communityCards = [];
     this.lastShowdown = null;
+    this.kickedHandContributions = [];
     this.phase = 'PreFlop';
 
     for (const p of alive) {
@@ -656,6 +754,15 @@ class TableManager extends EventEmitter {
 
   _getInHandPlayersOrdered() {
     return this.getSeatedOrdered().filter((p) => p.inHand);
+  }
+
+  _getHandContributions() {
+    const activeContribs = this._getInHandPlayersOrdered().map((p) => ({
+      fp: p.fp,
+      totalBet: p.totalHandBet,
+      folded: p.folded,
+    }));
+    return [...activeContribs, ...this.kickedHandContributions];
   }
 
   _findNextActor(afterSeatIndex) {
@@ -906,12 +1013,7 @@ class TableManager extends EventEmitter {
     this.turnDeadlineAt = null;
 
     const inHand = this._getInHandPlayersOrdered();
-    const contributions = inHand.map((p) => ({
-      fp: p.fp,
-      totalBet: p.totalHandBet,
-      folded: p.folded,
-    }));
-    const pots = calculatePots(contributions);
+    const pots = calculatePots(this._getHandContributions());
 
     const evaluationsByFp = {};
     const playerHands = [];
@@ -973,8 +1075,7 @@ class TableManager extends EventEmitter {
   }
 
   _settleFoldWin(winner) {
-    const inHand = this._getInHandPlayersOrdered();
-    const totalPot = inHand.reduce((sum, p) => sum + p.totalHandBet, 0);
+    const totalPot = this._getHandContributions().reduce((sum, c) => sum + c.totalBet, 0);
 
     winner.chips += totalPot;
     this.db.updatePlayerChips(winner.fp, winner.chips);
@@ -1130,6 +1231,7 @@ class TableManager extends EventEmitter {
     this.turnDeadlineAt = null;
     this.rebuyDeadlineAt = null;
     this.nextBlindIncreaseAt = null;
+    this.kickedHandContributions = [];
 
     if (winner) {
       winner.finishRank = 1;
@@ -1164,15 +1266,8 @@ class TableManager extends EventEmitter {
     const nextBlindInfo = getBlindLevel(this.config, this.blindLevelIndex + 1);
     const unpaidDebtByFp = this.db.getUnpaidDebtByPlayer();
 
-    const inHand = this._getInHandPlayersOrdered();
     const pots = this.isHandInProgress() || this.phase === 'Showdown'
-      ? calculatePots(
-          inHand.map((p) => ({
-            fp: p.fp,
-            totalBet: p.totalHandBet,
-            folded: p.folded,
-          }))
-        )
+      ? calculatePots(this._getHandContributions())
       : [];
     const totalPot = pots.reduce((sum, pot) => sum + pot.amount, 0);
 

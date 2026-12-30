@@ -316,8 +316,6 @@
     const grid = $('seats-grid');
     const meFp = state.me ? state.me.fingerprintId : null;
     const isHost = !!(state.me && state.me.isHost);
-    const canKickPhase =
-      state.phase === 'Waiting' || state.phase === 'Settlement' || state.phase === 'TournamentEnd';
 
     if (state.players.length === 0) {
       grid.innerHTML = `<div class="seat-card"><span class="status-muted">暂无玩家入座</span></div>`;
@@ -359,8 +357,8 @@
           }
 
           const kickBtn =
-            isHost && canKickPhase && !p.online && !isSelf
-              ? `<button class="btn btn-ghost btn-sm" data-kick-fp="${escapeHtml(
+            isHost && !p.online && !isSelf
+              ? `<button class="btn btn-danger btn-sm" data-kick-fp="${escapeHtml(
                   p.fingerprintId
                 )}">踢出</button>`
               : '';
